@@ -1,0 +1,375 @@
+"""
+SEIR PINN using DeepXDE framework
+Based on the Lorenz DeepXDE prototyping notebook structure
+"""
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import os
+
+# Set DeepXDE to use PyTorch backend
+os.environ["DDE_BACKEND"] = "pytorch"
+import deepxde as dde
+import torch
+
+# ============================================================================
+# SETTINGS AND HYPERPARAMETERS
+# ============================================================================
+
+# Neural network architecture
+layer_sizes = [1] + [40] * 3 + [3]  # Input: time (1D), Output: [log_E, log_I, log_R] (3D)
+
+# Loss function weights
+lmbda = 100.0       # L2 data error weight
+lmbda_t0 = 100.0    # Initial condition weight (soft constraint at t=0)
+
+# Learning rate and optimization settings
+adam_lr = 1e-3
+adam_iters = 60000
+decay = None  # or ("exponential", 0.9 ** (1 / 5000.0))
+
+# Data settings
+d_obs = 40 / 60     # observations per unit time
+t_max = 60.0        # max time
+
+# Which components are observed? [E, I, R]
+comp_obs = [True, True, True]  # Change to [False, True, True] to test missing E
+
+# True parameter values (for reference)
+beta_true = 0.2
+gamma_true = 0.08
+sigma_true = 0.1
+
+# ============================================================================
+# LOAD DATA
+# ============================================================================
+
+# For this example, we'll need actual data
+# Replace this path with your actual SEIR data
+# Expected format: columns = ["t", "E_obs", "I_obs", "R_obs", "E_true", "I_true", "R_true"]
+alpha = 0.15
+seed = 0
+os.chdir('/Users/shihaoyang/Workspace/pigp/pypigp')
+DATA_PATH = f"tfpigp/data/logSEIR_beta={beta_true}_gamma={gamma_true}_sigma={sigma_true}_alpha={alpha}_seed={seed}.csv"
+
+raw_data = pd.read_csv(DATA_PATH).query(f"t <= {t_max}")
+obs_data = raw_data.iloc[::int((raw_data.index.shape[0] - 1) / (d_obs * t_max))]
+
+# Extract time and observations
+ts_obs = obs_data.t.values.astype(np.float32).reshape(-1, 1)
+x_obs = obs_data[["E_obs", "I_obs", "R_obs"]].to_numpy().astype(np.float32)
+
+
+
+# Apply log transform (DeepXDE will work in log-space)
+x_obs = np.log(x_obs)
+
+# Make certain components missing if necessary
+for i, comp_obs_val in enumerate(comp_obs):
+    if comp_obs_val != True:
+        x_obs[:, i] = np.nan
+
+print(f"Loaded data: {len(ts_obs)} observations from t=0 to t={t_max}")
+print(f"Observable components: E={comp_obs[0]}, I={comp_obs[1]}, R={comp_obs[2]}")
+
+
+# plot
+data = obs_data
+import matplotlib.pyplot as plt
+plt.figure(figsize=(12, 8))
+for comp, color in zip(["E", "I", "R"], ["blue", "green", "red"]):
+    plt.scatter(data["t"], data[f"{comp}_obs"], label=f"{comp} Observed", color=color, marker='x')
+    plt.plot(data["t"], data[f"{comp}_true"], label=f"{comp} True", color=color, linestyle='--')
+plt.title("E, I, R Observations vs. Ground Truth")
+plt.xlabel("Time")
+plt.ylabel("Value")
+plt.legend()
+plt.grid(True)
+plt.show()
+
+# ============================================================================
+# DEEPXDE SETUP
+# ============================================================================
+
+# Set seeds for reproducibility
+dde.config.set_random_seed(858)
+torch.random.manual_seed(858)
+
+# Physics collocation points
+n_physics = int((t_max - 0.0) * 5) + 1 # Note: density at 301 to be comparable with MAGI
+t_physics = np.linspace(0.0, t_max, n_physics).reshape(-1, 1)
+
+# Create time domain geometry
+geom = dde.geometry.TimeDomain(0.0, t_max)
+
+# ============================================================================
+# TRAINABLE PARAMETERS (log-transformed)
+# ============================================================================
+
+# Initialize trainable parameters (in log space for stability)
+log_beta = dde.Variable(0.0)    # exp(0) = 1.0 initial guess
+log_gamma = dde.Variable(0.0)
+log_sigma = dde.Variable(0.0)
+
+# ============================================================================
+# SEIR ODE SYSTEM (in log-space)
+# ============================================================================
+
+def seir_ode(t, y):
+    """
+    SEIR dynamics in log-space.
+
+    y: (N, 3) = [log_E, log_I, log_R], each as a 2D column vector
+    Returns 3 2D column vector physics-based residuals: [r_E, r_I, r_R]
+
+    SEIR equations (original scale):
+    dE/dt = beta * S * I - sigma * E
+    dI/dt = sigma * E - gamma * I
+    dR/dt = gamma * I
+    S = 1 - E - I - R (deterministic)
+
+    Log-space equations:
+    d(log E)/dt = (beta * S * I - sigma * E) / E = beta * S * (I/E) - sigma
+    d(log I)/dt = (sigma * E - gamma * I) / I = sigma * (E/I) - gamma
+    d(log R)/dt = gamma * I / R
+    """
+    # Extract log values
+    log_E, log_I, log_R = y[:, 0:1], y[:, 1:2], y[:, 2:3]
+
+    # Compute Jacobians via autograd
+    dlogE_dt = dde.grad.jacobian(y, t, i=0)
+    dlogI_dt = dde.grad.jacobian(y, t, i=1)
+    dlogR_dt = dde.grad.jacobian(y, t, i=2)
+
+    # Convert to original scale
+    E = torch.exp(log_E)
+    I = torch.exp(log_I)
+    R = torch.exp(log_R)
+
+    # Compute S deterministically
+    S = 1.0 - E - I - R
+
+    # Get current parameter values (back to original scale)
+    beta_cur = torch.exp(log_beta)
+    gamma_cur = torch.exp(log_gamma)
+    sigma_cur = torch.exp(log_sigma)
+
+    # Compute physics residuals in log-space
+    # d(log E)/dt should equal: beta * S * (I/E) - sigma
+    residual_E = dlogE_dt - (beta_cur * S * I / E - sigma_cur)
+
+    # d(log I)/dt should equal: sigma * (E/I) - gamma
+    residual_I = dlogI_dt - (sigma_cur * E / I - gamma_cur)
+
+    # d(log R)/dt should equal: gamma * I / R
+    residual_R = dlogR_dt - (gamma_cur * I / R)
+
+    return [residual_E, residual_I, residual_R]
+
+# ============================================================================
+# BOUNDARY CONDITIONS (SOFT CONSTRAINTS FOR NOISY DATA)
+# ============================================================================
+
+# Learnable initial conditions at t=0
+icE = dde.Variable(initial_value=x_obs[0, 0] if ~np.isnan(x_obs[0, 0]) else -2.0)
+icI = dde.Variable(initial_value=x_obs[0, 1] if ~np.isnan(x_obs[0, 1]) else -2.5)
+icR = dde.Variable(initial_value=x_obs[0, 2] if ~np.isnan(x_obs[0, 2]) else -3.0)
+
+# Store BCs, names, and weights
+bcs = []
+bc_names = []
+bc_weights = []
+
+# Add initial conditions at t=0 as soft constraints
+for i, var in enumerate(["E", "I", "R"]):
+    if ~np.isnan(x_obs[0, i]):
+        bcs.append(
+            dde.icbc.PointSetBC(
+                points=np.array([[0.0]]),
+                values=x_obs[0:1, i:i+1],
+                component=i
+            )
+        )
+        bc_names.append(f"t0_{var}")
+        bc_weights.append(lmbda_t0)
+
+# Add observed data as soft constraints (excluding t=0)
+for i, var in enumerate(["E", "I", "R"]):
+    vals = x_obs[1:, i:i+1]
+    obs_idxs = ~np.isnan(vals[:, 0])
+
+    if np.any(obs_idxs):
+        bcs.append(
+            dde.icbc.PointSetBC(
+                points=ts_obs[1:, :][obs_idxs, :],
+                values=vals[obs_idxs, :],
+                component=i
+            )
+        )
+        bc_names.append(f"data_{var}")
+        bc_weights.append(lmbda)
+
+# ============================================================================
+# CREATE DEEPXDE MODEL
+# ============================================================================
+
+# Create PDE problem
+data = dde.data.PDE(
+    geometry=geom,
+    pde=seir_ode,
+    bcs=bcs,
+    num_domain=0,
+    num_boundary=0,
+    anchors=t_physics
+)
+
+# Create neural network
+net = dde.nn.FNN(
+    layer_sizes=layer_sizes,
+    activation="tanh",
+    kernel_initializer="Glorot uniform"
+)
+
+# Apply output transform to respect learnable initial conditions
+# NN2(t) = IC_learnable + t * NN1(t)
+def output_transform(t, yhat1):
+    ics = torch.stack([icE, icI, icR]).view(1, 3)
+    return ics + t * yhat1
+
+net.apply_output_transform(output_transform)
+
+# Create model
+model = dde.Model(data, net)
+
+# ============================================================================
+# TRAINING
+# ============================================================================
+
+# Loss weights: [3 physics residuals] + [BC constraints]
+loss_weights = [1.0, 1.0, 1.0] + bc_weights
+
+# External trainable variables
+external_trainable_variables = [log_beta, log_gamma, log_sigma, icE, icI, icR]
+
+# Callback to monitor parameter values
+variable_callback = dde.callbacks.VariableValue(
+    var_list=external_trainable_variables,
+    period=5000,
+    filename=None
+)
+
+print("\n" + "="*70)
+print("TRAINING WITH ADAM")
+print("="*70)
+
+# Compile with ADAM optimizer
+model.compile(
+    optimizer="adam",
+    lr=adam_lr,
+    loss_weights=loss_weights,
+    external_trainable_variables=external_trainable_variables,
+    decay=decay
+)
+
+# Train with ADAM
+losshistory, train_state = model.train(
+    iterations=adam_iters,
+    callbacks=[variable_callback]
+)
+
+# Find the problem. The step zero loss is infinite, probably because the r components at time zero is zero, and taking a log will make the differential equation ill-behave or have encountered numerical issue. Why that is not a problem previously? Do I have a time zero loss, physics loss in the previous implementation? I need to check.
+
+# ============================================================================
+# RESULTS AFTER ADAM
+# ============================================================================
+
+print("\n" + "="*70)
+print("POST-ADAM RESULTS")
+print("="*70)
+
+# Parameter estimates
+beta_hat = torch.exp(log_beta).detach().cpu().numpy()
+gamma_hat = torch.exp(log_gamma).detach().cpu().numpy()
+sigma_hat = torch.exp(log_sigma).detach().cpu().numpy()
+
+print(f"\nParameter Inference:")
+print(f"True:      beta={beta_true:.4f}, gamma={gamma_true:.4f}, sigma={sigma_true:.4f}")
+print(f"Estimated: beta={beta_hat:.4f}, gamma={gamma_hat:.4f}, sigma={sigma_hat:.4f}")
+
+# Physics residual MSEs
+phys_resids = model.predict(t_physics, operator=seir_ode)
+resid_norms = [(r ** 2).mean() for r in phys_resids]
+print(f"\nPhysics Residual MSEs: E={resid_norms[0]:.6f}, I={resid_norms[1]:.6f}, R={resid_norms[2]:.6f}")
+
+# Get predictions
+yhat = model.predict(t_physics)
+log_E_pred, log_I_pred, log_R_pred = yhat[:, 0], yhat[:, 1], yhat[:, 2]
+
+# Convert to original scale
+E_pred = np.exp(log_E_pred)
+I_pred = np.exp(log_I_pred)
+R_pred = np.exp(log_R_pred)
+S_pred = 1.0 - E_pred - I_pred - R_pred
+
+print(f"\nPrediction ranges (original scale):")
+print(f"E: [{E_pred.min():.6f}, {E_pred.max():.6f}]")
+print(f"I: [{I_pred.min():.6f}, {I_pred.max():.6f}]")
+print(f"R: [{R_pred.min():.6f}, {R_pred.max():.6f}]")
+print(f"S: [{S_pred.min():.6f}, {S_pred.max():.6f}]")
+
+# Check for NaN values
+has_nan = np.any(np.isnan(yhat))
+print(f"\nContains NaN values: {has_nan}")
+
+# ============================================================================
+# VISUALIZATION
+# ============================================================================
+
+fig, axes = plt.subplots(2, 2, figsize=(12, 10), dpi=100)
+
+# Plot log-scale predictions
+for idx, (comp, color) in enumerate(zip(["E", "I", "R"], ["blue", "green", "red"])):
+    ax = axes[idx // 2, idx % 2]
+
+    # Predicted trajectory
+    ax.plot(t_physics.flatten(), yhat[:, idx], label=f"log_{comp} predicted", color=color, linewidth=2)
+
+    # Observed data (if available)
+    if comp_obs[idx]:
+        obs_vals = x_obs[:, idx]
+        valid_idx = ~np.isnan(obs_vals)
+        ax.scatter(ts_obs[valid_idx].flatten(), obs_vals[valid_idx],
+                  label=f"log_{comp} observed", color=color, marker='x', s=50, alpha=0.7)
+
+    # True trajectory (if available in data)
+    if f"{comp}_true" in raw_data.columns:
+        true_data = raw_data.query(f"t <= {t_max}")
+        ax.plot(true_data.t, np.log(true_data[f"{comp}_true"]),
+               label=f"log_{comp} true", color=color, linestyle='--', alpha=0.7)
+
+    ax.set_xlabel("Time")
+    ax.set_ylabel(f"log({comp})")
+    ax.set_title(f"Component {comp} (log-scale)")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+
+# Plot S (deterministic)
+ax = axes[1, 1]
+ax.plot(t_physics.flatten(), S_pred, label="S predicted", color="purple", linewidth=2)
+if "S_true" in raw_data.columns:
+    true_data = raw_data.query(f"t <= {t_max}")
+    ax.plot(true_data.t, true_data.S_true, label="S true", color="purple", linestyle='--', alpha=0.7)
+ax.set_xlabel("Time")
+ax.set_ylabel("S")
+ax.set_title("Component S (original scale)")
+ax.legend()
+ax.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig("seir_deepxde_results.png", dpi=150, bbox_inches='tight')
+print("\nPlot saved as 'seir_deepxde_results.png'")
+plt.show()
+
+print("\n" + "="*70)
+print("TRAINING COMPLETE")
+print("="*70)
