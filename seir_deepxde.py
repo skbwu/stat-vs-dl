@@ -114,9 +114,9 @@ geom = dde.geometry.TimeDomain(0.0, t_max)
 # ============================================================================
 
 # Initialize trainable parameters (in log space for stability)
-log_beta = dde.Variable(myfloat(np.log(0.5)))    # exp(0) = 1.0 initial guess
-log_gamma = dde.Variable(myfloat(np.log(0.2)))
-log_sigma = dde.Variable(myfloat(np.log(0.3)))
+log_beta = dde.Variable(myfloat(0))    # exp(0) = 1.0 initial guess
+log_gamma = dde.Variable(myfloat(0))
+log_sigma = dde.Variable(myfloat(0))
 
 # ============================================================================
 # SEIR ODE SYSTEM (in log-space)
