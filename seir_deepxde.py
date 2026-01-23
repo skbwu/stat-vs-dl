@@ -25,7 +25,8 @@ lmbda_t0 = 100.0    # Initial condition weight (soft constraint at t=0)
 
 # Learning rate and optimization settings
 adam_lr = 1e-3
-adam_iters = 60000
+adam_iters_phase1 = 1000  # Data-only warm start
+adam_iters_phase2 = 2000  # Physics-informed training
 decay = None  # or ("exponential", 0.9 ** (1 / 5000.0))
 
 # Data settings
@@ -107,9 +108,9 @@ geom = dde.geometry.TimeDomain(0.0, t_max)
 # ============================================================================
 
 # Initialize trainable parameters (in log space for stability)
-log_beta = dde.Variable(0.0)    # exp(0) = 1.0 initial guess
-log_gamma = dde.Variable(0.0)
-log_sigma = dde.Variable(0.0)
+log_beta = dde.Variable(np.float32(np.log(0.5)))    # exp(0) = 1.0 initial guess
+log_gamma = dde.Variable(np.float32(np.log(0.2)))
+log_sigma = dde.Variable(np.float32(np.log(0.3)))
 
 # ============================================================================
 # SEIR ODE SYSTEM (in log-space)
@@ -325,34 +326,34 @@ print(f"  Input: log_E={y_test[0,0].item():.6f}, log_I={y_test[0,1].item():.6f},
 print(f"  Converted: E={np.exp(y_test[0,0].item()):.6f}, I={np.exp(y_test[0,1].item()):.6f}, R={np.exp(y_test[0,2].item()):.6f}")
 
 
-print("\n" + "="*70)
-print("TRAINING WITH ADAM")
-print("="*70)
+# ============================================================================
+# PHASE 1: WARM START WITH DATA ONLY (NO PHYSICS)
+# ============================================================================
 
-# Compile with ADAM optimizer
+print("\n" + "="*70)
+print("PHASE 1: WARM START - DATA FITTING ONLY")
+print("="*70)
+print("Training on observed data without physics constraints...")
+print("This avoids numerical issues by keeping predictions in reasonable ranges.\n")
+
+# Phase 1: Zero out physics loss weights, keep only data constraints
+loss_weights_phase1 = [0.0, 0.0, 0.0] + bc_weights
+
 model.compile(
     optimizer="adam",
     lr=adam_lr,
-    loss_weights=loss_weights,
+    loss_weights=loss_weights_phase1,
     external_trainable_variables=external_trainable_variables,
     decay=decay
 )
 
-# Train with ADAM
-print("\nStarting training...\n")
-losshistory, train_state = model.train(
-    iterations=adam_iters,
+losshistory_phase1, train_state_phase1 = model.train(
+    iterations=adam_iters_phase1,
     callbacks=[variable_callback]
 )
 
-# Find the problem. The step zero loss is infinite, probably because the r components at time zero is zero, and taking a log will make the differential equation ill-behave or have encountered numerical issue. Why that is not a problem previously? Do I have a time zero loss, physics loss in the previous implementation? I need to check.
-
-# ============================================================================
-# RESULTS AFTER ADAM
-# ============================================================================
-
 print("\n" + "="*70)
-print("POST-ADAM RESULTS")
+print("PHASE 1 COMPLETE - PRINT PARAMETER ESTIMATES")
 print("="*70)
 
 # Parameter estimates
@@ -360,84 +361,175 @@ beta_hat = torch.exp(log_beta).detach().cpu().numpy()
 gamma_hat = torch.exp(log_gamma).detach().cpu().numpy()
 sigma_hat = torch.exp(log_sigma).detach().cpu().numpy()
 
-print(f"\nParameter Inference:")
+print(f"\nParameter Inference (should have no change):")
 print(f"True:      beta={beta_true:.4f}, gamma={gamma_true:.4f}, sigma={sigma_true:.4f}")
 print(f"Estimated: beta={beta_hat:.4f}, gamma={gamma_hat:.4f}, sigma={sigma_hat:.4f}")
 
-# Physics residual MSEs
-phys_resids = model.predict(t_physics, operator=seir_ode)
-resid_norms = [(r ** 2).mean() for r in phys_resids]
-print(f"\nPhysics Residual MSEs: E={resid_norms[0]:.6f}, I={resid_norms[1]:.6f}, R={resid_norms[2]:.6f}")
+print("PHASE 1 COMPLETE - VISUALIZING DATA FIT")
+print("="*70)
 
-# Get predictions
-yhat = model.predict(t_physics)
-log_E_pred, log_I_pred, log_R_pred = yhat[:, 0], yhat[:, 1], yhat[:, 2]
+# Get Phase 1 predictions
+yhat_phase1 = model.predict(t_physics)
+log_E_phase1, log_I_phase1, log_R_phase1 = yhat_phase1[:, 0], yhat_phase1[:, 1], yhat_phase1[:, 2]
 
 # Convert to original scale
-E_pred = np.exp(log_E_pred)
-I_pred = np.exp(log_I_pred)
-R_pred = np.exp(log_R_pred)
-S_pred = 1.0 - E_pred - I_pred - R_pred
+E_phase1 = np.exp(log_E_phase1)
+I_phase1 = np.exp(log_I_phase1)
+R_phase1 = np.exp(log_R_phase1)
+S_phase1 = 1.0 - E_phase1 - I_phase1 - R_phase1
 
-print(f"\nPrediction ranges (original scale):")
-print(f"E: [{E_pred.min():.6f}, {E_pred.max():.6f}]")
-print(f"I: [{I_pred.min():.6f}, {I_pred.max():.6f}]")
-print(f"R: [{R_pred.min():.6f}, {R_pred.max():.6f}]")
-print(f"S: [{S_pred.min():.6f}, {S_pred.max():.6f}]")
+print(f"\nPhase 1 prediction ranges (original scale):")
+print(f"E: [{E_phase1.min():.6f}, {E_phase1.max():.6f}]")
+print(f"I: [{I_phase1.min():.6f}, {I_phase1.max():.6f}]")
+print(f"R: [{R_phase1.min():.6f}, {R_phase1.max():.6f}]")
+print(f"S: [{S_phase1.min():.6f}, {S_phase1.max():.6f}]")
 
-# Check for NaN values
-has_nan = np.any(np.isnan(yhat))
-print(f"\nContains NaN values: {has_nan}")
-
-# ============================================================================
-# VISUALIZATION
-# ============================================================================
-
+# Visualize Phase 1 results
 fig, axes = plt.subplots(2, 2, figsize=(12, 10), dpi=100)
 
-# Plot log-scale predictions
 for idx, (comp, color) in enumerate(zip(["E", "I", "R"], ["blue", "green", "red"])):
     ax = axes[idx // 2, idx % 2]
-
+    
     # Predicted trajectory
-    ax.plot(t_physics.flatten(), yhat[:, idx], label=f"log_{comp} predicted", color=color, linewidth=2)
-
-    # Observed data (if available)
+    ax.plot(t_physics.flatten(), yhat_phase1[:, idx], label=f"log_{comp} (Phase 1 fit)", 
+            color=color, linewidth=2)
+    
+    # Observed data
     if comp_obs[idx]:
         obs_vals = x_obs[:, idx]
         valid_idx = ~np.isnan(obs_vals)
         ax.scatter(ts_obs[valid_idx].flatten(), obs_vals[valid_idx],
                   label=f"log_{comp} observed", color=color, marker='x', s=50, alpha=0.7)
-
-    # True trajectory (if available in data)
+    
+    # True trajectory
     if f"{comp}_true" in raw_data.columns:
         true_data = raw_data.query(f"t <= {t_max}")
         ax.plot(true_data.t, np.log(true_data[f"{comp}_true"]),
                label=f"log_{comp} true", color=color, linestyle='--', alpha=0.7)
-
+    
     ax.set_xlabel("Time")
     ax.set_ylabel(f"log({comp})")
-    ax.set_title(f"Component {comp} (log-scale)")
+    ax.set_title(f"Phase 1: {comp} (Data-Only Fit)")
     ax.legend()
     ax.grid(True, alpha=0.3)
 
-# Plot S (deterministic)
 ax = axes[1, 1]
-ax.plot(t_physics.flatten(), S_pred, label="S predicted", color="purple", linewidth=2)
+ax.plot(t_physics.flatten(), S_phase1, label="S (Phase 1)", color="purple", linewidth=2)
 if "S_true" in raw_data.columns:
     true_data = raw_data.query(f"t <= {t_max}")
     ax.plot(true_data.t, true_data.S_true, label="S true", color="purple", linestyle='--', alpha=0.7)
 ax.set_xlabel("Time")
 ax.set_ylabel("S")
-ax.set_title("Component S (original scale)")
+ax.set_title("Phase 1: S (Derived from E+I+R)")
 ax.legend()
 ax.grid(True, alpha=0.3)
 
 plt.tight_layout()
-plt.savefig("seir_deepxde_results.png", dpi=150, bbox_inches='tight')
-print("\nPlot saved as 'seir_deepxde_results.png'")
+plt.savefig("seir_phase1_data_fit.png", dpi=150, bbox_inches='tight')
+print("\nPhase 1 plot saved as 'seir_phase1_data_fit.png'")
 plt.show()
 
+# ============================================================================
+# PHASE 2: PHYSICS-INFORMED FINE-TUNING
+# ============================================================================
+
 print("\n" + "="*70)
-print("TRAINING COMPLETE")
+print("PHASE 2: PHYSICS-INFORMED TRAINING")
 print("="*70)
+print("Now adding physics constraints to refine the solution...\n")
+
+# Phase 2: Restore full physics loss weights
+model.compile(
+    optimizer="adam",
+    lr=adam_lr,
+    loss_weights=loss_weights,
+    external_trainable_variables=external_trainable_variables,
+    decay=("exponential", 0.9 ** (1 / 5000.0))
+)
+
+for _ in range(20):
+    losshistory_phase2, train_state_phase2 = model.train(
+        iterations=adam_iters_phase2,
+        callbacks=[variable_callback]
+    )
+
+    # ============================================================================
+    # FINAL RESULTS AFTER PHASE 2
+    # ============================================================================
+
+    # Parameter estimates
+    beta_hat = torch.exp(log_beta).detach().cpu().numpy()
+    gamma_hat = torch.exp(log_gamma).detach().cpu().numpy()
+    sigma_hat = torch.exp(log_sigma).detach().cpu().numpy()
+
+    print(f"\nParameter Inference:")
+    print(f"True:      beta={beta_true:.4f}, gamma={gamma_true:.4f}, sigma={sigma_true:.4f}")
+    print(f"Estimated: beta={beta_hat:.4f}, gamma={gamma_hat:.4f}, sigma={sigma_hat:.4f}")
+
+    # Physics residual MSEs
+    phys_resids = model.predict(t_physics, operator=seir_ode)
+    resid_norms = [(r ** 2).mean() for r in phys_resids]
+    print(f"\nPhysics Residual MSEs: E={resid_norms[0]:.6f}, I={resid_norms[1]:.6f}, R={resid_norms[2]:.6f}")
+
+    # Get predictions
+    yhat = model.predict(t_physics)
+    log_E_pred, log_I_pred, log_R_pred = yhat[:, 0], yhat[:, 1], yhat[:, 2]
+
+    # Convert to original scale
+    E_pred = np.exp(log_E_pred)
+    I_pred = np.exp(log_I_pred)
+    R_pred = np.exp(log_R_pred)
+    S_pred = 1.0 - E_pred - I_pred - R_pred
+
+    # Check for NaN values
+    has_nan = np.any(np.isnan(yhat))
+    print(f"\nContains NaN values: {has_nan}")
+
+    # ============================================================================
+    # VISUALIZATION
+    # ============================================================================
+
+    fig, axes = plt.subplots(2, 2, figsize=(12, 10), dpi=100)
+
+    # Plot log-scale predictions
+    for idx, (comp, color) in enumerate(zip(["E", "I", "R"], ["blue", "green", "red"])):
+        ax = axes[idx // 2, idx % 2]
+
+        # Predicted trajectory
+        ax.plot(t_physics.flatten(), yhat[:, idx], label=f"log_{comp} predicted", color=color, linewidth=2)
+
+        # Observed data (if available)
+        if comp_obs[idx]:
+            obs_vals = x_obs[:, idx]
+            valid_idx = ~np.isnan(obs_vals)
+            ax.scatter(ts_obs[valid_idx].flatten(), obs_vals[valid_idx],
+                    label=f"log_{comp} observed", color=color, marker='x', s=50, alpha=0.7)
+
+        # True trajectory (if available in data)
+        if f"{comp}_true" in raw_data.columns:
+            true_data = raw_data.query(f"t <= {t_max}")
+            ax.plot(true_data.t, np.log(true_data[f"{comp}_true"]),
+                label=f"log_{comp} true", color=color, linestyle='--', alpha=0.7)
+
+        ax.set_xlabel("Time")
+        ax.set_ylabel(f"log({comp})")
+        ax.set_title(f"Final: {comp} (Physics-Informed)")
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+
+    # Plot S (deterministic)
+    ax = axes[1, 1]
+    ax.plot(t_physics.flatten(), S_pred, label="S predicted", color="purple", linewidth=2)
+    if "S_true" in raw_data.columns:
+        true_data = raw_data.query(f"t <= {t_max}")
+        ax.plot(true_data.t, true_data.S_true, label="S true", color="purple", linestyle='--', alpha=0.7)
+    ax.set_xlabel("Time")
+    ax.set_ylabel("S")
+    ax.set_title("Final: S (Physics-Informed)")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    plt.savefig("seir_phase2_final_results.png", dpi=150, bbox_inches='tight')
+    plt.show()
+
