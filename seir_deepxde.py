@@ -154,18 +154,40 @@ def seir_ode(t, y):
     gamma_cur = torch.exp(log_gamma)
     sigma_cur = torch.exp(log_sigma)
 
-    # Compute physics residuals in log-space
+    # Compute physics residuals in log-space with epsilon for numerical stability
+    # Use larger epsilon for very small compartments like R
+    eps = 1e-6
+    eps_large = 1e-4  # Larger epsilon for R which can be very small
+    
     # d(log E)/dt should equal: beta * S * (I/E) - sigma
-    log_I = torch.clamp(log_I, min=-14.0)  # Prevent extreme values
-    log_E = torch.clamp(log_E, min=-14.0)
-    log_R = torch.clamp(log_R, min=-14.0)
-    residual_E = dlogE_dt - (torch.exp(log_beta + torch.log(S) + log_I - log_E) - sigma_cur)
+    # Rewrite to avoid division: d(log E)/dt = (beta * S * I - sigma * E) / E
+    dE_dt_physics = beta_cur * S * I - sigma_cur * E
+    residual_E = dlogE_dt - dE_dt_physics / torch.clamp(E, min=eps)
 
-    # d(log I)/dt should equal: sigma * (E/I) - gamma
-    residual_I = dlogI_dt - torch.exp(log_sigma + log_E - log_I) + gamma_cur
+    # d(log I)/dt should equal: sigma * (E/I) - gamma  
+    # Rewrite: d(log I)/dt = (sigma * E - gamma * I) / I
+    dI_dt_physics = sigma_cur * E - gamma_cur * I
+    residual_I = dlogI_dt - dI_dt_physics / torch.clamp(I, min=eps)
 
     # d(log R)/dt should equal: gamma * I / R
-    residual_R = dlogR_dt - torch.exp(log_gamma + log_I - log_R)
+    # Rewrite: d(log R)/dt = (gamma * I) / R
+    # Clamp R more aggressively since it starts very small
+    dR_dt_physics = gamma_cur * I
+    residual_R = dlogR_dt - dR_dt_physics / torch.clamp(R, min=eps_large)
+    
+    # === DIAGNOSTIC PRINTS FOR RESIDUAL TESTING ===
+    # Uncomment to debug residual values
+    # if torch.rand(1).item() < 0.001:  # Print ~0.1% of the time to avoid spam
+    # print("\n[RESIDUAL DEBUG]")
+    # print(f"  E range: [{E.min().item():.2e}, {E.max().item():.2e}]")
+    # print(f"  I range: [{I.min().item():.2e}, {I.max().item():.2e}]")
+    # print(f"  R range: [{R.min().item():.2e}, {R.max().item():.2e}]")
+    # print(f"  S range: [{S.min().item():.2e}, {S.max().item():.2e}]")
+    # print(f"estimated initials: E(0)={E[0].item():.2e}, I(0)={I[0].item():.2e}, R(0)={R[0].item():.2e}")
+    # print(f"estimated whole R series: {R.detach().cpu().numpy().flatten()}")
+    # print(f"  residual_E: mean={residual_E.abs().mean().item():.2e}, max={residual_E.abs().max().item():.2e}")
+    # print(f"  residual_I: mean={residual_I.abs().mean().item():.2e}, max={residual_I.abs().max().item():.2e}")
+    # print(f"  residual_R: mean={residual_R.abs().mean().item():.2e}, max={residual_R.abs().max().item():.2e}")
 
     return [residual_E, residual_I, residual_R]
 
