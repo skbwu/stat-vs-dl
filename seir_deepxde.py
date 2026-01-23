@@ -12,6 +12,13 @@ os.environ["DDE_BACKEND"] = "pytorch"
 import deepxde as dde
 import torch
 
+# check macos
+if os.uname().sysname == 'Darwin':
+    myfloat = np.float32  # Use float64 on macOS to avoid precision issues
+    os.chdir('/Users/shihaoyang/Workspace/pigp/pypigp')
+else:
+    myfloat = np.float64
+
 # ============================================================================
 # SETTINGS AND HYPERPARAMETERS
 # ============================================================================
@@ -50,15 +57,14 @@ sigma_true = 0.1
 # Expected format: columns = ["t", "E_obs", "I_obs", "R_obs", "E_true", "I_true", "R_true"]
 alpha = 0.15
 seed = 0
-os.chdir('/Users/shihaoyang/Workspace/pigp/pypigp')
 DATA_PATH = f"tfpigp/data/logSEIR_beta={beta_true}_gamma={gamma_true}_sigma={sigma_true}_alpha={alpha}_seed={seed}.csv"
 
 raw_data = pd.read_csv(DATA_PATH).query(f"t <= {t_max}")
 obs_data = raw_data.iloc[::int((raw_data.index.shape[0] - 1) / (d_obs * t_max))]
 
 # Extract time and observations
-ts_obs = obs_data.t.values.astype(np.float32).reshape(-1, 1)
-x_obs = obs_data[["E_obs", "I_obs", "R_obs"]].to_numpy().astype(np.float32)
+ts_obs = obs_data.t.values.astype(myfloat).reshape(-1, 1)
+x_obs = obs_data[["E_obs", "I_obs", "R_obs"]].to_numpy().astype(myfloat)
 
 
 
@@ -108,9 +114,9 @@ geom = dde.geometry.TimeDomain(0.0, t_max)
 # ============================================================================
 
 # Initialize trainable parameters (in log space for stability)
-log_beta = dde.Variable(np.float32(np.log(0.5)))    # exp(0) = 1.0 initial guess
-log_gamma = dde.Variable(np.float32(np.log(0.2)))
-log_sigma = dde.Variable(np.float32(np.log(0.3)))
+log_beta = dde.Variable(myfloat(np.log(0.5)))    # exp(0) = 1.0 initial guess
+log_gamma = dde.Variable(myfloat(np.log(0.2)))
+log_sigma = dde.Variable(myfloat(np.log(0.3)))
 
 # ============================================================================
 # SEIR ODE SYSTEM (in log-space)
@@ -315,16 +321,6 @@ for i, name in enumerate(bc_names):
 
 print(f"\nTotal loss weights: {loss_weights}")
 
-print('seir_ode function check:')
-# Test seir_ode function at a sample point
-t_test = torch.tensor([[0.0]], dtype=torch.float32, requires_grad=True)
-y_test = torch.tensor([[icE.detach().cpu(), icI.detach().cpu(), icR.detach().cpu()]], 
-                      dtype=torch.float32, requires_grad=True)
-
-print(f"\nTesting residuals at t=0.0 with initial conditions:")
-print(f"  Input: log_E={y_test[0,0].item():.6f}, log_I={y_test[0,1].item():.6f}, log_R={y_test[0,2].item():.6f}")
-print(f"  Converted: E={np.exp(y_test[0,0].item()):.6f}, I={np.exp(y_test[0,1].item()):.6f}, R={np.exp(y_test[0,2].item()):.6f}")
-
 
 # ============================================================================
 # PHASE 1: WARM START WITH DATA ONLY (NO PHYSICS)
@@ -430,15 +426,156 @@ print("\nPhase 1 plot saved as 'seir_phase1_data_fit.png'")
 plt.show()
 
 # ============================================================================
-# PHASE 2: PHYSICS-INFORMED FINE-TUNING
+# PHASE 1.5: OPTIMIZE PARAMETERS ONLY (FREEZE NEURAL NETWORK)
 # ============================================================================
 
 print("\n" + "="*70)
-print("PHASE 2: PHYSICS-INFORMED TRAINING")
+print("PHASE 1.5: PARAMETER WARM START (PURE PYTORCH)")
 print("="*70)
-print("Now adding physics constraints to refine the solution...\n")
+print("Freezing neural network predictions and optimizing only log_beta, log_gamma, log_sigma...")
+print("Using direct PyTorch optimization for true parameter-only optimization.\n")
 
-# Phase 2: Restore full physics loss weights
+# Get frozen predictions from Phase 1 network
+y_frozen = torch.tensor(yhat_phase1, dtype=torch.float32)  # Frozen NN predictions
+t_frozen = torch.tensor(t_physics.flatten(), dtype=torch.float32)
+
+print(f"Frozen predictions shape: {y_frozen.shape}")
+print(f"Time points shape: {t_frozen.shape}")
+
+# Compute derivatives using finite differences (central differences)
+def compute_derivatives_finite_diff(y, t):
+    """
+    Compute dy/dt using central finite differences.
+    For interior points: dy/dt ≈ (y[i+1] - y[i-1]) / (t[i+1] - t[i-1])
+    For boundaries: use forward/backward differences
+    """
+    n = len(t)
+    dy_dt = torch.zeros_like(y)
+    
+    # Forward difference for first point
+    dy_dt[0] = (y[1] - y[0]) / (t[1] - t[0])
+    
+    # Central differences for interior points
+    for i in range(1, n-1):
+        dy_dt[i] = (y[i+1] - y[i-1]) / (t[i+1] - t[i-1])
+    
+    # Backward difference for last point
+    dy_dt[n-1] = (y[n-1] - y[n-2]) / (t[n-1] - t[n-2])
+    
+    return dy_dt
+
+# Define physics loss function for frozen trajectory
+def compute_physics_loss_frozen(log_beta_val, log_gamma_val, log_sigma_val):
+    """
+    Compute physics residuals for a frozen trajectory y(t).
+    Only parameters are optimized, not the trajectory itself.
+    """
+    # Extract log values from frozen predictions
+    log_E = y_frozen[:, 0:1]
+    log_I = y_frozen[:, 1:2]
+    log_R = y_frozen[:, 2:3]
+    
+    # Compute derivatives using finite differences
+    dlogE_dt = compute_derivatives_finite_diff(log_E, t_frozen)
+    dlogI_dt = compute_derivatives_finite_diff(log_I, t_frozen)
+    dlogR_dt = compute_derivatives_finite_diff(log_R, t_frozen)
+    
+    # Convert to original scale
+    E = torch.exp(log_E)
+    I = torch.exp(log_I)
+    R = torch.exp(log_R)
+    
+    # Compute S
+    S = torch.clamp(1.0 - E - I - R, min=1e-8)
+    
+    # Get parameter values
+    beta_cur = torch.exp(log_beta_val)
+    gamma_cur = torch.exp(log_gamma_val)
+    sigma_cur = torch.exp(log_sigma_val)
+    
+    # Compute physics residuals with epsilon for stability
+    eps = 1e-6
+    eps_large = 1e-4
+    
+    dE_dt_physics = beta_cur * S * I - sigma_cur * E
+    residual_E = dlogE_dt - dE_dt_physics / torch.clamp(E, min=eps)
+    
+    dI_dt_physics = sigma_cur * E - gamma_cur * I
+    residual_I = dlogI_dt - dI_dt_physics / torch.clamp(I, min=eps)
+    
+    dR_dt_physics = gamma_cur * I
+    residual_R = dlogR_dt - dR_dt_physics / torch.clamp(R, min=eps_large)
+    
+    # Compute MSE for each residual
+    loss_E = (residual_E ** 2).mean()
+    loss_I = (residual_I ** 2).mean()
+    loss_R = (residual_R ** 2).mean()
+    
+    total_loss = loss_E + loss_I + loss_R
+    
+    return total_loss, loss_E, loss_I, loss_R
+
+# Setup PyTorch optimizer (L-BFGS for second-order optimization)
+params_to_optimize = [log_beta, log_gamma, log_sigma]
+for p in params_to_optimize:
+    p.requires_grad = True
+
+optimizer = torch.optim.LBFGS(params_to_optimize, lr=1.0, max_iter=20, history_size=10)
+
+# Optimization loop
+print("Starting L-BFGS optimization for parameters only...\n")
+iteration = 0
+max_iterations = 50
+
+def closure():
+    global iteration
+    optimizer.zero_grad()
+    loss, loss_E, loss_I, loss_R = compute_physics_loss_frozen(log_beta, log_gamma, log_sigma)
+    loss.backward()
+    
+    if iteration % 10 == 0:
+        beta_val = torch.exp(log_beta).item()
+        gamma_val = torch.exp(log_gamma).item()
+        sigma_val = torch.exp(log_sigma).item()
+        print(f"Iter {iteration:3d} | Loss: {loss.item():.6e} | "
+              f"beta={beta_val:.4f}, gamma={gamma_val:.4f}, sigma={sigma_val:.4f}")
+    
+    iteration += 1
+    return loss
+
+for i in range(max_iterations):
+    optimizer.step(closure)
+    if iteration >= max_iterations:
+        break
+
+print("\n" + "="*70)
+print("PHASE 1.5 COMPLETE - PARAMETER ESTIMATES")
+print("="*70)
+
+beta_hat = torch.exp(log_beta).detach().cpu().numpy()
+gamma_hat = torch.exp(log_gamma).detach().cpu().numpy()
+sigma_hat = torch.exp(log_sigma).detach().cpu().numpy()
+
+print(f"\nParameter Inference (after parameter warm start):")
+print(f"True:      beta={beta_true:.4f}, gamma={gamma_true:.4f}, sigma={sigma_true:.4f}")
+print(f"Estimated: beta={beta_hat:.4f}, gamma={gamma_hat:.4f}, sigma={sigma_hat:.4f}")
+
+# Verify network predictions haven't changed
+yhat_phase1_5 = model.predict(t_physics)
+diff_phase1_1_5 = np.abs(yhat_phase1 - yhat_phase1_5).max()
+print(f"\nMax difference in predictions between Phase 1 and Phase 1.5: {diff_phase1_1_5:.6e}")
+print(f"(should be exactly zero since NN weights are frozen)")
+
+# ============================================================================
+# PHASE 2: PHYSICS-INFORMED FINE-TUNING (ALL VARIABLES)
+# ============================================================================
+
+print("\n" + "="*70)
+print("PHASE 2: PHYSICS-INFORMED TRAINING (ALL VARIABLES)")
+print("="*70)
+print("Now training both neural network and parameters together with physics constraints...\n")
+
+# Phase 2: Restore full training with all variables
 model.compile(
     optimizer="adam",
     lr=adam_lr,
