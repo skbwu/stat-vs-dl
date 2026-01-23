@@ -183,6 +183,8 @@ def seir_ode(t, y):
     print(f"  I range: [{I.min().item():.2e}, {I.max().item():.2e}]")
     print(f"  R range: [{R.min().item():.2e}, {R.max().item():.2e}]")
     print(f"  S range: [{S.min().item():.2e}, {S.max().item():.2e}]")
+    print(f"estimated initials: E(0)={E[0].item():.2e}, I(0)={I[0].item():.2e}, R(0)={R[0].item():.2e}")
+    print(f"estimated whole R series: {R.detach().cpu().numpy().flatten()}")
     print(f"  residual_E: mean={residual_E.abs().mean().item():.2e}, max={residual_E.abs().max().item():.2e}")
     print(f"  residual_I: mean={residual_I.abs().mean().item():.2e}, max={residual_I.abs().max().item():.2e}")
     print(f"  residual_R: mean={residual_R.abs().mean().item():.2e}, max={residual_R.abs().max().item():.2e}")
