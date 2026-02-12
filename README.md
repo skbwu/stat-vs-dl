@@ -1,26 +1,30 @@
-# Are Statistical Methods Obsolete in the Era of Deep Learning?
-This repository accompanies the paper "Are Statistical Methods Obsolete in the Era of Deep Learning?", submitted to the JASA Special Issue on Statistics in AI.
+# Are Statistical Methods Obsolete in the Era of Deep Learning? A Study of ODE Inverse Problems
+This repository accompanies the paper "Are Statistical Methods Obsolete in the Era of Deep Learning? A Study of ODE Inverse Problems."
 
-**A note on data:** code for generating test datasets for the Lorenz system can be found at `lorenz/data_generation.ipynb` and for the SEIR system at `seir/magi/seir_simulation.py`.
+**A note on data:** code for generating test datasets for the Lorenz system can be found at `magi-vs-vanherten-pinn/lorenz/data_generation.ipynb` and for the SEIR system at `magi-vs-vanherten-pinn/seir/magi/seir_simulation.py`.
 
-**A note on dependencies:** the only packages that must be installed to run all code in this repository are the following, with the versions we used explicitly indicated꞉ `numpy=1.23.5`, `scipy=1.10.1`, `sklearn=1.2.2`, `tensorflow=2.17.0`, `tf_keras=2.17.0`, `tensorflow_probability=0.24.0`, `pandas=1.4.1`, `matplotlib=3.6.2`, `IPython=8.7.0`, and `tqdm=4.64.1`.
+**A note on dependencies:** the only packages that must be installed to run all code in this repository are the following, with the versions we used explicitly indicated꞉ `numpy=1.26.4`, `scipy=1.11.4`, `sklearn=1.5.2`, `tensorflow=2.18.0`, `tf_keras=2.18.0`, `tensorflow_probability=0.25.0`, `pandas=2.3.3`, `torch=2.10.0`, `deepxde=1.15.0`, `matplotlib=3.10.8`, `IPython=8.7.0`, and `tqdm=4.64.1`.
 
 **A note on compute:** most computations in this paper were run on the FASRC Cannon cluster supported by the FAS Division of Science Research Computing Group at Harvard University using single-core instances of Intel Sapphire Rapids and Intel Cascade Lake CPUs, with a SLURM scheduler. Despite our code's compatibility with GPUs via `TensorFlow` and `TensorFlow Probability`, all jobs were run on CPUs. We include some of the `(...)_driver.sh` files we used to manage jobs with the SLURM system as examples of our workflow, but please alter these files accordingly to your own systems and clusters.
 
-**Core MAGI Class**: the core `TensorFlow Probability`-powered MAGI class can be found at `lorenz/magi_v2.py` and `seir/magi/magi_v2.py`. Please see the detailed comments there for granular implementation specifications. The `lorenz/lorenz_magi_insample.py` script may be a good starting point for understanding the basic functionality of the MAGI class.
+**Core MAGI Class**: the core `TensorFlow Probability`-powered MAGI class can be found at `{magi-vs-vanherten-pinn, magi-vs-deepxde-pinn}/lorenz/magi_v2.py` and `magi-vs-vanherten-pinn/seir/magi/magi_v2.py`. Please see the detailed comments there for granular implementation specifications. The `magi-vs-vanherten-pinn/lorenz/lorenz_magi_insample.py` script may be a good starting point for understanding the basic functionality of the MAGI class.
 
-**Lorenz Experiments**
-1. The `src` folder contains the source code for the PINN's main class and helper modules. It is a slightly-modified version of van Herten (2020)'s GitHub [repository](https://github.com/cianmscannell/pinns/tree/main), which itself reproduces the Lorenz example from Lu (2019)'s [DeepXDE](https://deepxde.readthedocs.io/en/stable/) package.
-2. The `data_generation.ipynb` notebook generates synthetic Lorenz datasets on both testbed regimes.
-3. 3D and 2D trajectory figures can be generated via the `regime_visualization.ipynb` notebook. 
-4. The `lorenz_magi_insample.py` script runs one MAGI in-sample experimental setting. All such settings can be executed via `sbatch lorenz_magi_insample_driver.sh`.
-5. The `lorenz_magi_forecasting.py` script runs one MAGI forecasting experimental setting. All such settings can be executed via `sbatch lorenz_magi_forecasting_driver.sh`.
-6. The `lorenz_pinn_insample.py` script runs one PINN in-sample experimental setting. All such settings can be executed via `sbatch lorenz_pinn_insample_driver.sh`.
-7. The `lorenz_pinn_forecasting.py` script runs one PINN forecasting experimental setting. All such settings can be executed via `sbatch lorenz_pinn_forecasting_driver.sh`.
-9. As examples of our workflow, we also include empty directories intended to store files such as raw results, SLURM errors/outputs, and camera-ready figures for ease of reproducibility.
-10. The `logger.ipynb` notebook summarizes all experiments' resultant metrics on parameter inference, trajectory reconstruction, etc. and stores the resultant summaries as `.csv` files for ease of visualization. For transparency, the `logs` folder contains the `.csv` log files we used to generate our boxplots in the paper.
-11. The `camera_ready.ipynb` notebook generates the results figures that are in our paper.
-12. Finally, the `pinn_over_time.ipynb` generates the figure in our paper that demonstrates how PINNs truly need many epochs of training before convergence.
+In this paper, we compared MAGI against the physics-informed neural network (PINN), implemented using two codebases to promote a fair comparison: (a) van Herten et al. (2022)'s [implementation](https://github.com/cianmscannell/pinns/tree/main) in `TensorFlow` and (b) Lu et al. (2021)'s [DeepXDE](https://deepxde.readthedocs.io/) package using `PyTorch` as the backend. For PINNs, we report the best-performing settings selected *post-hoc* to provide the srongest possible baseline, whereas MAGI requires no user-specified hyperparameter tuning in 3 of the 4 testbeds we consider (only SEIR with missing components uses manual hyperparameter tuning). As such, we organize the code in this repository into two main directories: `magi-vs-vanherten-pinn` and `magi-vs-deepxde-pinn`.
+
+**Experiments with van Herten et al. (2022)'s implementation:** We begin with experiments comparing MAGI to van Herten et al. (2022)'s implementation of PINN. Within the `magi-vs-vanherten-pinn` directory,
+
+- **Lorenz Experiments**
+  - The `src` folder contains the source code for the PINN's main class and helper modules. It is a slightly-modified version of van Herten (2020)'s GitHub [repository](https://github.com/cianmscannell/pinns/tree/main), which itself reproduces the Lorenz example from Lu (2019)'s [DeepXDE](https://deepxde.readthedocs.io/en/stable/) package.
+  - The `data_generation.ipynb` notebook generates synthetic Lorenz datasets on both testbed regimes.
+  - 3D and 2D trajectory figures can be generated via the `regime_visualization.ipynb` notebook.
+  - The `lorenz_magi_insample.py` script runs one MAGI in-sample experimental setting. All such settings can be executed via `sbatch lorenz_magi_insample_driver.sh`.
+  - The `lorenz_magi_forecasting.py` script runs one MAGI forecasting experimental setting. All such settings can be executed via `sbatch lorenz_magi_forecasting_driver.sh`.
+  - The `lorenz_pinn_insample.py` script runs one PINN in-sample experimental setting. All such settings can be executed via `sbatch lorenz_pinn_insample_driver.sh`.
+  - The `lorenz_pinn_forecasting.py` script runs one PINN forecasting experimental setting. All such settings can be executed via `sbatch lorenz_pinn_forecasting_driver.sh`.
+  - As examples of our workflow, we also include placeholder directories intended to store files such as raw results, SLURM errors/outputs, and figures for ease of reproducibility.
+  - The `logger.ipynb` notebook summarizes all experiments' resultant metrics on parameter inference, trajectory reconstruction, etc. and stores the resultant summaries as `.csv` files for ease of visualization. For transparency, the `logs` folder contains the `.csv` log files we used to generate our boxplots in the paper.
+  - The `camera_ready.ipynb` notebook generates the results figures that are in our paper.
+  - Finally, the `pinn_over_time.ipynb` generates the figure in our paper that demonstrates how PINNs truly need many epochs of training before convergence.
 
 **SEIR Experiments**
 1. The `pinn/src` folder contains the source code for the PINN's main class and helper modules. It is a slightly-modified version of van Herten (2020)'s GitHub [repository](https://github.com/cianmscannell/pinns/tree/main), which itself reproduces the Lorenz example from Lu (2019)'s [DeepXDE](https://deepxde.readthedocs.io/en/stable/) package.
