@@ -13,8 +13,8 @@ In this paper, we compared MAGI against the physics-informed neural network (PIN
 
 **Experiments with van Herten et al. (2022)'s implementation:** We begin with experiments comparing MAGI to van Herten et al. (2022)'s implementation of PINN. Within the `magi-vs-vanherten-pinn` directory,
 
-- **Lorenz Experiments**
-  - The `src` folder contains the source code for the PINN's main class and helper modules. It is a slightly-modified version of van Herten (2020)'s GitHub [repository](https://github.com/cianmscannell/pinns/tree/main), which itself reproduces the Lorenz example from Lu (2019)'s [DeepXDE](https://deepxde.readthedocs.io/en/stable/) package.
+- **Lorenz Experiments:** Within the `magi-vs-vanherten-pinn/lorenz` subdirectory,
+  - The `src` folder contains the source code for the PINN's main class and helper modules, slightly modified from van Herten et al. (2022)'s implementation, which itself reproduces the Lorenz example from Lu et al. (2021)'s [DeepXDE](https://deepxde.readthedocs.io/en/stable/) package.
   - The `data_generation.ipynb` notebook generates synthetic Lorenz datasets on both testbed regimes.
   - 3D and 2D trajectory figures can be generated via the `regime_visualization.ipynb` notebook.
   - The `lorenz_magi_insample.py` script runs one MAGI in-sample experimental setting. All such settings can be executed via `sbatch lorenz_magi_insample_driver.sh`.
@@ -23,15 +23,15 @@ In this paper, we compared MAGI against the physics-informed neural network (PIN
   - The `lorenz_pinn_forecasting.py` script runs one PINN forecasting experimental setting. All such settings can be executed via `sbatch lorenz_pinn_forecasting_driver.sh`.
   - As examples of our workflow, we also include placeholder directories intended to store files such as raw results, SLURM errors/outputs, and figures for ease of reproducibility.
   - The `logger.ipynb` notebook summarizes all experiments' resultant metrics on parameter inference, trajectory reconstruction, etc. and stores the resultant summaries as `.csv` files for ease of visualization. For transparency, the `logs` folder contains the `.csv` log files we used to generate our boxplots in the paper.
-  - The `camera_ready.ipynb` notebook generates the results figures that are in our paper.
+  - The `visualizer.ipynb` notebook generates the results figures comparing MAGI vs. the PINN implementation based on van Herten et al. (2022).
   - Finally, the `pinn_over_time.ipynb` generates the figure in our paper that demonstrates how PINNs truly need many epochs of training before convergence.
 
-**SEIR Experiments**
-1. The `pinn/src` folder contains the source code for the PINN's main class and helper modules. It is a slightly-modified version of van Herten (2020)'s GitHub [repository](https://github.com/cianmscannell/pinns/tree/main), which itself reproduces the Lorenz example from Lu (2019)'s [DeepXDE](https://deepxde.readthedocs.io/en/stable/) package.
-2. The `magi/seir_simulation.py` file generates synthetic SEIR datasets.
-3. For PINN experiments, `pinn/seir_v2_pinn_main.py` houses the main experimental file, with `pinn/job.sh` used for running jobs at scale on high-performance cluster compute.
-4. For MAGI experiments, `magi/seir_log_eir.py` and `magi/seir_log_missing_e.py` house the main experimental files for SEIR with fully-observed components and SEIR with the $E$ component missing, respectively. The `magi/visualization.py` file provides helper functions for initial sanity-check visualizations of the aforementioned experiments.
-5. Logging is performed via `pinn/summary.py` and `magi/evaluation.py`, and visualizations can be generated with `pinn/camera_ready_pinn.py` and `magi/generate_tab_fig.py`.
+- **SEIR Experiments:** Within the `magi-vs-vanherten-pinn/seir` subdirectory,
+  - The `pinn/src` folder contains the source code for the PINN's main class and helper modules. It is a slightly-modified version of van Herten (2020)'s GitHub [repository](https://github.com/cianmscannell/pinns/tree/main), which itself reproduces the Lorenz example from Lu (2019)'s [DeepXDE](https://deepxde.readthedocs.io/en/stable/) package.
+  - The `magi/seir_simulation.py` file generates synthetic SEIR datasets.
+  - For PINN experiments, `pinn/seir_v2_pinn_main.py` houses the main experimental file, with `pinn/job.sh` used for running jobs at scale on high-performance cluster compute.
+  - For MAGI experiments, `magi/seir_log_eir.py` and `magi/seir_log_missing_e.py` house the main experimental files for SEIR with fully-observed components and SEIR with the $E$ component missing, respectively. The `magi/visualization.py` file provides helper functions for initial sanity-check visualizations of the aforementioned experiments.
+ - Logging is performed via `pinn/summary.py` and `magi/evaluation.py`, and visualizations can be generated with `pinn/camera_ready_pinn.py` and `magi/generate_tab_fig.py`.
 
 **License꞉** all assets in our paper and accompanying repository are under CC BY‑NC 4.0.
 
