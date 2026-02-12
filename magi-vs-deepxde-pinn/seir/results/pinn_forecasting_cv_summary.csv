@@ -1,0 +1,11 @@
+E,lmbda,layer_size,decay,optimizer,seed,rmse
+False,0.1,512,exponential,lbfgs,2.0,0.060000933670931955
+False,1.0,40,exponential,adam,2.0,0.057455045002684134
+False,10.0,40,exponential,lbfgs,2.0,0.18217793077185557
+False,100.0,512,exponential,adam,2.0,0.1835114318273334
+False,1000.0,512,exponential,adam,2.0,0.19471580231754498
+True,0.1,40,exponential,adam,2.0,0.024646844946516644
+True,1.0,40,exponential,adam,2.0,0.03678015884903883
+True,10.0,40,exponential,adam,2.0,0.05502220016659955
+True,100.0,512,exponential,adam,2.0,0.05804147633376124
+True,1000.0,512,exponential,adam,2.0,0.045005690652776695

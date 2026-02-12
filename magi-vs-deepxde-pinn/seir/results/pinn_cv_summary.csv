@@ -1,0 +1,11 @@
+E,lmbda,layer_size,decay,optimizer,seed,l1_theta
+False,0.1,40,exponential,adam,2.0,0.36343045790005407
+False,1.0,40,exponential,adam,2.0,0.4329807038886927
+False,10.0,512,exponential,adam,2.0,0.942161523030008
+False,100.0,512,exponential,adam,2.0,0.8378344410862779
+False,1000.0,512,exponential,adam,2.0,0.8316623154526441
+True,0.1,512,exponential,adam,2.0,0.06077152105951452
+True,1.0,40,exponential,adam,2.0,0.09680129993583195
+True,10.0,512,exponential,adam,2.0,0.1244187179377203
+True,100.0,512,exponential,adam,2.0,0.18971604311975362
+True,1000.0,512,exponential,adam,2.0,0.12404243346156645
